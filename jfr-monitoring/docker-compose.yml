@@ -9,12 +9,14 @@ services:
       - ollama-data:/root/.ollama
     networks:
       - jfr-net
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ollama serve & sleep 2 && ollama pull llama3 && wait"]
     healthcheck:
-      test: ["CMD", "ollama", "pull", "llama3"]
-      interval: 30s
-      timeout: 120s
-      retries: 3
-      start_period: 60s
+      test: ["CMD-SHELL", "ollama list | grep -q llama3"]
+      interval: 10s
+      timeout: 10s
+      retries: 60
+      start_period: 5s
 
   monitoring:
     build:

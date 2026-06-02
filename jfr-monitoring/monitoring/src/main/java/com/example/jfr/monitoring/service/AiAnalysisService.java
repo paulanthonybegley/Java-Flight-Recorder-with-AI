@@ -102,19 +102,19 @@ public class AiAnalysisService {
             )
         );
 
-        var response = restTemplate.postForEntity(
-            ollamaUrl + "/api/chat", body, JsonNode.class);
-
-        var content = response.getBody()
-            .get("message").get("content").asText();
-
         try {
+            var responseJson = restTemplate.postForEntity(
+                ollamaUrl + "/api/chat", body, String.class);
+
+            var root = mapper.readTree(responseJson.getBody());
+            var content = root.get("message").get("content").asText();
+
             var decision = mapper.readValue(content, AnomalyDecision.class);
             System.out.println("Ollama decision: " + decision);
             return decision;
         } catch (Exception e) {
-            System.out.println("Failed to parse Ollama response: " + content);
-            throw new RuntimeException("Ollama JSON parse error", e);
+            System.out.println("Ollama API call failed: " + e.getMessage());
+            throw new RuntimeException("Ollama analysis failed", e);
         }
     }
 
