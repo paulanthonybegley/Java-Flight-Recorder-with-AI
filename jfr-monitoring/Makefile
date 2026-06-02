@@ -258,8 +258,8 @@ docker-test:
 	done
 	@echo ''
 	@echo '--- Step 2: Ollama model check ---'
-	@docker exec jfr-ollama ollama list 2>/dev/null | grep -q llama3 && \
-	  echo '  Ollama model available: llama3' || \
+	@docker exec jfr-ollama ollama list 2>/dev/null | grep -q llama3.1:8b && \
+	  echo '  Ollama model available: llama3.1:8b' || \
 	  echo '  Ollama model still pulling — AI will use simulated fallback'
 	@echo ''
 	@echo '--- Step 3: Post normal events ---'

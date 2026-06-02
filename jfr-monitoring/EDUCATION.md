@@ -57,7 +57,7 @@ Instead of every microservice having its own monitoring dashboard, JFR events fr
 | **JDK Flight Recorder** | Built into the JVM, <1% overhead, designed to be always-on — perfect for continuous observability |
 | **JFR Streaming API** | Enables real-time event consumption without file dumps — makes the "closed loop" possible |
 | **Spring Boot** | Convention-over-configuration lets us focus on the monitoring logic, not boilerplate |
-| **Ollama** | Local LLM server — runs llama3 on CPU/GPU, no cloud dependency, no API keys needed |
+| **Ollama** | Local LLM server — runs llama3.1:8b on CPU/GPU, no cloud dependency, no API keys needed |
 | **JMX** | Old but stable — every JVM has it, zero additional infrastructure needed for remote control |
 | **Java Records** | Immutable, concise DTOs — ideal for event-driven data that should not be mutated after creation |
 
@@ -91,7 +91,7 @@ Instead of every microservice having its own monitoring dashboard, JFR events fr
    │                       │         HTTP /api/chat  │  Ollama  │  │
    │                       │◀────────────────────────│ (port    │  │
    │                       │────────────────────────▶│  11434)  │  │
-   │                       │    POST /api/chat        │  llama3  │  │
+   │                       │    POST /api/chat        │  llama3.1:8b  │  │
    │                       │    (if AI_PROVIDER=      └──────────┘  │
    │                       │     ollama)                            │
    └───────────────────────┘  └─────────────────────────────────────┘
@@ -508,7 +508,7 @@ The real Ollama call sends a structured request to the local LLM server:
 ```java
 private AnomalyDecision ollamaAnalysis(String systemPrompt, String userPrompt) {
     var body = Map.of(
-        "model", "llama3",
+        "model", "llama3.1:8b",
         "stream", false,
         "format", "json",              // enforce JSON output
         "messages", List.of(
@@ -526,7 +526,7 @@ private AnomalyDecision ollamaAnalysis(String systemPrompt, String userPrompt) {
 
 **Simulated mode**: Uses regex to parse the aggregated text. If GC average > 500 MB, it returns "enable batch". This lets the system demonstrate the **complete flow** (capture → store → aggregate → analyze → act) with zero external dependencies.
 
-**Ollama mode**: Runs llama3 locally via Ollama (started as a sidecar container in Docker Compose). The model is pulled on first startup (4.7 GB download, cached in a persistent volume). The response must be raw JSON — enforced by `"format": "json"` and the system prompt instructing "no markdown or explanation."
+**Ollama mode**: Runs llama3.1:8b locally via Ollama (started as a sidecar container in Docker Compose). The model is pulled on first startup (4.7 GB download, cached in a persistent volume). The response must be raw JSON — enforced by `"format": "json"` and the system prompt instructing "no markdown or explanation."
 
 **Retry logic**: Five attempts with exponential backoff (2s, 4s, 8s, 16s, 32s). This handles the case where Ollama's model is still loading into memory on the first request (which can take 15+ seconds for a 4.7 GB model). After all retries are exhausted, it falls back to simulated mode so the system never blocks indefinitely.
 
@@ -658,7 +658,7 @@ This enables historical trend analysis: "Was GC always this high, or did it spik
 
 ### Medium: Switch to Cloud LLM (OpenAI / Anthropic)
 
-The project currently uses Ollama (local llama3). To switch to a cloud provider:
+The project currently uses Ollama (local llama3.1:8b). To switch to a cloud provider:
 
 1. Add the dependency to `monitoring/pom.xml`:
 ```xml
@@ -939,9 +939,9 @@ public Map<String, List<JfrEventRecord>> listEvents() {
 
 ### 7.9 Ollama Startup Blocks the Whole Stack
 
-**Symptom:** `docker compose up` stalls for minutes. The monitoring container exits or fails health checks repeatedly while Ollama downloads the 4.7 GB llama3 model.
+**Symptom:** `docker compose up` stalls for minutes. The monitoring container exits or fails health checks repeatedly while Ollama downloads the 4.7 GB llama3.1:8b model.
 
-**Root cause:** The healthcheck originally ran `ollama pull llama3` with a 120s timeout. Downloading 4.7 GB over a typical internet connection takes 3–8 minutes. After 120s Docker kills the process, the model download is interrupted, and the model manifest is never written — leaving both the model and the healthcheck in a permanently broken state.
+**Root cause:** The healthcheck originally ran `ollama pull llama3.1:8b` with a 120s timeout. Downloading 4.7 GB over a typical internet connection takes 3–8 minutes. After 120s Docker kills the process, the model download is interrupted, and the model manifest is never written — leaving both the model and the healthcheck in a permanently broken state.
 
 **Fix — three-part solution:**
 
@@ -949,7 +949,7 @@ public Map<String, List<JfrEventRecord>> listEvents() {
 ```yaml
 ollama:
   entrypoint: ["/bin/sh", "-c"]
-  command: ["ollama serve & sleep 2 && ollama pull llama3 && wait"]
+  command: ["ollama serve & sleep 2 && ollama pull llama3.1:8b && wait"]
 ```
 
 2. **Background download** — `ollama serve` starts in the background, then `ollama pull` downloads the model. The server is available immediately (for health checks and early requests), and the pull completes asynchronously. On subsequent restarts, the model is cached in the persistent volume, so `ollama pull` is instant.
@@ -1011,7 +1011,7 @@ var content = root.get("message").get("content").asText();
 
 **Symptom:** When Ollama is still loading the model into memory (first request after startup), the `/api/chat` call fails with "model not found" even though the model is listed in `ollama list`.
 
-**Root cause:** The llama3 model is 4.7 GB. Loading it into memory takes 10–20 seconds on the first request. During this window, the API returns a 404 even though the model exists on disk.
+**Root cause:** The llama3.1:8b model is 4.7 GB. Loading it into memory takes 10–20 seconds on the first request. During this window, the API returns a 404 even though the model exists on disk.
 
 **Fix:** Add exponential backoff retry with 5 attempts:
 ```java

@@ -10,9 +10,9 @@ services:
     networks:
       - jfr-net
     entrypoint: ["/bin/sh", "-c"]
-    command: ["ollama serve & sleep 2 && ollama pull llama3 && wait"]
+    command: ["ollama serve & sleep 2 && ollama pull llama3.1:8b && wait"]
     healthcheck:
-      test: ["CMD-SHELL", "ollama list | grep -q llama3"]
+      test: ["CMD-SHELL", "ollama list | grep -q llama3.1:8b"]
       interval: 10s
       timeout: 10s
       retries: 60

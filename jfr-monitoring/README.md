@@ -1,6 +1,6 @@
 # JFR Intelligent Monitoring
 
-Intelligent JVM monitoring combining JDK Flight Recorder with a local LLM (Ollama/llama3). Capture → store → aggregate → analyze → act — all in Docker.
+Intelligent JVM monitoring combining JDK Flight Recorder with a local LLM (Ollama/llama3.1:8b). Capture → store → aggregate → analyze → act — all in Docker.
 
 ## Quick Start
 
@@ -18,7 +18,7 @@ Open `http://localhost:8081/api/events` to see events flowing. Anomaly detection
 |---------|-----------|------|---------|
 | Monitoring | `jfr-monitoring` | 8081 | Event ingestion, AI analysis, JMX control |
 | Microservice | `jfr-microservice` | 8080, 9010 | Simulated target with MBeans |
-| Ollama | `jfr-ollama` | 11434 | Local LLM (llama3, 4.7 GB pulled on first run) |
+| Ollama | `jfr-ollama` | 11434 | Local LLM (llama3.1:8b, 4.7 GB pulled on first run) |
 
 ## Architecture
 
@@ -29,7 +29,7 @@ Microservice ──POST /api/events──▶ Monitoring ──POST /api/chat─�
   │  setBatchEnabled(true)                                         │
   │                                                                │
   └── Auto-generates JFR events every 15s                          │
-                                                                   └── llama3 model
+                                                                   └── llama3.1:8b model
 ```
 
 ## Docker Commands
@@ -144,7 +144,7 @@ After injecting high-GC events and waiting ~30s for the detection cycle:
 1. Microservice generates JFR-like events every 15s and POSTs to `/api/events`
 2. Monitoring stores events in an in-memory ring buffer (max 10K)
 3. Every 30s, anomaly detection aggregates events and calls the AI
-4. If `AI_PROVIDER=ollama` (Docker default), it queries llama3 via Ollama API
+4. If `AI_PROVIDER=ollama` (Docker default), it queries llama3.1:8b via Ollama API
 5. If Ollama is unavailable or the model isn't ready, it falls back to regex-based analysis
 6. If an anomaly is found, `JmxActionService` calls `setBatchEnabled(true)` on the microservice MBean
 
@@ -153,7 +153,7 @@ After injecting high-GC events and waiting ~30s for the detection cycle:
 | Provider | Env Var | Behavior |
 |----------|---------|----------|
 | `simulated` (default local) | `AI_PROVIDER=simulated` | Regex: GC avg > 500 MB → enable batch |
-| `ollama` (Docker default) | `AI_PROVIDER=ollama` | llama3 via `OLLAMA_URL` (default: `http://ollama:11434`) |
+| `ollama` (Docker default) | `AI_PROVIDER=ollama` | llama3.1:8b via `OLLAMA_URL` (default: `http://ollama:11434`) |
 
 **Fallback chain:** Ollama (5 retries with exponential backoff: 2s, 4s, 8s, 16s, 32s) → simulated analysis. The system never blocks indefinitely.
 
@@ -163,7 +163,7 @@ After injecting high-GC events and waiting ~30s for the detection cycle:
 |----------|-------------|---------|-------------|
 | `app.ai.provider` | `AI_PROVIDER` | `simulated` | AI backend: `simulated` or `ollama` |
 | `app.ai.ollama-url` | `OLLAMA_URL` | `http://localhost:11434` | Ollama server URL |
-| `app.ai.model` | — | `llama3` | Ollama model name |
+| `app.ai.model` | — | `llama3.1:8b` | Ollama model name |
 | `app.anomaly.schedule` | — | `30000` | Detection interval (ms) |
 | — | `JMX_SERVICE_URL` | `service:jmx:rmi:///jndi/rmi://localhost:1099/jmxrmi` | Remote JMX URL |
 

@@ -155,7 +155,7 @@ Accept: application/json
 GET http://localhost:11434/api/version
 Accept: application/json
 
-### 9. Check available models (should include llama3 after first pull)
+### 9. Check available models (should include llama3.1:8b after first pull)
 GET http://localhost:11434/api/tags
 Accept: application/json
 
@@ -165,7 +165,7 @@ POST http://localhost:11434/api/chat
 Content-Type: application/json
 
 {
-  "model": "llama3",
+  "model": "llama3.1:8b",
   "stream": false,
   "format": "json",
   "messages": [
@@ -185,7 +185,7 @@ POST http://localhost:11434/api/chat
 Content-Type: application/json
 
 {
-  "model": "llama3",
+  "model": "llama3.1:8b",
   "stream": false,
   "format": "json",
   "messages": [

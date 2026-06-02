@@ -23,7 +23,7 @@ public class AiAnalysisService {
     public AiAnalysisService(
             @Value("${app.ai.provider:simulated}") String provider,
             @Value("${app.ai.ollama-url:http://localhost:11434}") String ollamaUrl,
-            @Value("${app.ai.model:llama3}") String model,
+            @Value("${app.ai.model:llama3.1:8b}") String model,
             RestTemplate restTemplate,
             ObjectMapper mapper) {
         this.provider = provider;
