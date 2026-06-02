@@ -57,7 +57,7 @@ Instead of every microservice having its own monitoring dashboard, JFR events fr
 | **JDK Flight Recorder** | Built into the JVM, <1% overhead, designed to be always-on — perfect for continuous observability |
 | **JFR Streaming API** | Enables real-time event consumption without file dumps — makes the "closed loop" possible |
 | **Spring Boot** | Convention-over-configuration lets us focus on the monitoring logic, not boilerplate |
-| **LangChain4j** | Java-native LLM integration — keeps the AI layer in the same ecosystem as the JVM |
+| **Ollama** | Local LLM server — runs llama3 on CPU/GPU, no cloud dependency, no API keys needed |
 | **JMX** | Old but stable — every JVM has it, zero additional infrastructure needed for remote control |
 | **Java Records** | Immutable, concise DTOs — ideal for event-driven data that should not be mutated after creation |
 
@@ -66,28 +66,35 @@ Instead of every microservice having its own monitoring dashboard, JFR events fr
 ## 2. Architecture Overview
 
 ```
-                          ┌─────────────────────────────────────┐
-                          │        MONITORING SERVICE           │
-                          │          (port 8081)                 │
-                          │                                     │
-     POST /api/events     │  ┌──────────┐   ┌────────────────┐  │
-  ┌───────────────────────┼─▶│  Event   │──▶│ Aggregation    │  │
-  │                       │  │  Store   │   │ Service        │  │
-  │                       │  │ (ring buf)│  └───────┬────────┘  │
-  │                       │  └──────────┘           │           │
-  │  ┌─────────────────┐  │                         ▼           │
-  │  │  Microservice   │  │                  ┌────────────────┐  │
-  │  │  (port 8080)    │  │                  │   AI Analysis  │  │
-  │  │                 │  │                  │   Service      │  │
-  │  │  ┌───────────┐  │  │                  └───────┬────────┘  │
-  │  │  │ MBean     │◀─┼──── JMX ─────────────────────┘           │
-  │  │  │ BatchProc │  │  │                        │              │
-  │  │  └───────────┘  │  │                  ┌──────▼─────────┐   │
-  │  │  ┌───────────┐  │  │                  │  JMX Action    │   │
-  │  │  │ JFR Gen   │──┼─────────────────────│  Service       │   │
-  │  │  └───────────┘  │  │                  └────────────────┘   │
-  │  └─────────────────┘  │                                     │
-  └───────────────────────┘  └─────────────────────────────────────┘
+                           ┌─────────────────────────────────────┐
+                           │        MONITORING SERVICE           │
+                           │          (port 8081)                 │
+                           │                                     │
+      POST /api/events     │  ┌──────────┐   ┌────────────────┐  │
+   ┌───────────────────────┼─▶│  Event   │──▶│ Aggregation    │  │
+   │                       │  │  Store   │   │ Service        │  │
+   │                       │  │ (ring buf)│  └───────┬────────┘  │
+   │                       │  └──────────┘           │           │
+   │  ┌─────────────────┐  │                         ▼           │
+   │  │  Microservice   │  │                  ┌────────────────┐  │
+   │  │  (port 8080)    │  │                  │   AI Analysis  │  │
+   │  │                 │  │                  │   Service      │  │
+   │  │  ┌───────────┐  │  │                  └───────┬────────┘  │
+   │  │  │ MBean     │◀─┼──── JMX ─────────────────────┘           │
+   │  │  │ BatchProc │  │  │                        │              │
+   │  │  └───────────┘  │  │                  ┌──────▼─────────┐   │
+   │  │  ┌───────────┐  │  │                  │  JMX Action    │   │
+   │  │  │ JFR Gen   │──┼─────────────────────│  Service       │   │
+   │  │  └───────────┘  │  │                  └────────────────┘   │
+   │  └─────────────────┘  │                                     │
+   │                       │                        ┌──────────┐  │
+   │                       │         HTTP /api/chat  │  Ollama  │  │
+   │                       │◀────────────────────────│ (port    │  │
+   │                       │────────────────────────▶│  11434)  │  │
+   │                       │    POST /api/chat        │  llama3  │  │
+   │                       │    (if AI_PROVIDER=      └──────────┘  │
+   │                       │     ollama)                            │
+   └───────────────────────┘  └─────────────────────────────────────┘
 ```
 
 ### Module Responsibilities
@@ -318,7 +325,8 @@ return """
     Analyze JFR metrics and detect anomalies. Track trends over time.
     Available actions you can take:
     %s
-    Respond with a JSON object: {"serviceName": "...", "action": "...", "reason": "..."}
+    Always respond with raw JSON only, no markdown or explanation:
+    {"serviceName": "...", "action": "...", "reason": "..."}
     If everything is normal, return action: "none".
     """.formatted(formatActions(actions));
 ```
@@ -461,21 +469,66 @@ USER PROMPT (lower priority — the actual request):
 
 ### 4.5 Simulated vs. Real AI
 
-`AiAnalysisService.callLlm()` has a built-in fallback:
+`AiAnalysisService` supports two LLM backends, controlled by the `AI_PROVIDER` environment variable:
+
+```
+AI_PROVIDER=simulated  → regex-based fallback (default, no dependencies needed)
+AI_PROVIDER=ollama     → real LLM via local Ollama server at OLLAMA_URL
+```
+
+The `callLlm()` method dispatches to the appropriate backend:
 
 ```java
 private AnomalyDecision callLlm(String systemPrompt, String userPrompt) {
-    var apiKey = System.getenv("AI_API_KEY");
-    if (apiKey == null || apiKey.isBlank() || apiKey.equals("dummy-key")) {
-        return simulatedAnalysis(userPrompt);  // regex-based
+    if ("ollama".equals(provider)) {
+        Exception lastError = null;
+        int maxRetries = 5;
+        long baseDelay = 2000;
+        for (int i = 0; i < maxRetries; i++) {
+            try {
+                return ollamaAnalysis(systemPrompt, userPrompt);
+            } catch (Exception e) {
+                lastError = e;
+                if (i < maxRetries - 1) {
+                    long delay = baseDelay * (long) Math.pow(2, i);
+                    Thread.sleep(delay);  // exponential backoff
+                }
+            }
+        }
+        // All retries exhausted — fall through to simulated
+        System.out.println("Ollama call failed after " + maxRetries
+            + " attempts, falling back to simulated");
     }
-    return realLlmCall(systemPrompt, userPrompt);  // LangChain4j
+    return simulatedAnalysis(userPrompt);
 }
 ```
 
-**Simulated mode** (default): Uses regex to parse the aggregated text. If GC average > 500 MB, it returns "enable batch". This lets the system demonstrate the **complete flow** (capture → store → aggregate → analyze → act) without needing an API key.
+The real Ollama call sends a structured request to the local LLM server:
 
-**Real mode** (with `AI_API_KEY`): Would use LangChain4j to send the prompts to OpenAI. The project includes the dependencies but delegates the actual LangChain4j call as an exercise for the reader (see section 6).
+```java
+private AnomalyDecision ollamaAnalysis(String systemPrompt, String userPrompt) {
+    var body = Map.of(
+        "model", "llama3",
+        "stream", false,
+        "format", "json",              // enforce JSON output
+        "messages", List.of(
+            Map.of("role", "system", "content", systemPrompt),
+            Map.of("role", "user", "content", userPrompt)
+        )
+    );
+    var responseJson = restTemplate.postForEntity(
+        ollamaUrl + "/api/chat", body, String.class);
+    var root = mapper.readTree(responseJson.getBody());
+    var content = root.get("message").get("content").asText();
+    return mapper.readValue(content, AnomalyDecision.class);
+}
+```
+
+**Simulated mode**: Uses regex to parse the aggregated text. If GC average > 500 MB, it returns "enable batch". This lets the system demonstrate the **complete flow** (capture → store → aggregate → analyze → act) with zero external dependencies.
+
+**Ollama mode**: Runs llama3 locally via Ollama (started as a sidecar container in Docker Compose). The model is pulled on first startup (4.7 GB download, cached in a persistent volume). The response must be raw JSON — enforced by `"format": "json"` and the system prompt instructing "no markdown or explanation."
+
+**Retry logic**: Five attempts with exponential backoff (2s, 4s, 8s, 16s, 32s). This handles the case where Ollama's model is still loading into memory on the first request (which can take 15+ seconds for a 4.7 GB model). After all retries are exhausted, it falls back to simulated mode so the system never blocks indefinitely.
 
 ### 4.6 The Ring Buffer as an Implicit Time Window
 
@@ -603,25 +656,35 @@ public interface JfrEventRepository extends CrudRepository<JfrEventRecord, Long>
 
 This enables historical trend analysis: "Was GC always this high, or did it spike after the last deployment?"
 
-### Medium: LangChain4j Integration
+### Medium: Switch to Cloud LLM (OpenAI / Anthropic)
 
-The `realLlmCall()` method is a stub. Implement it with LangChain4j:
+The project currently uses Ollama (local llama3). To switch to a cloud provider:
 
+1. Add the dependency to `monitoring/pom.xml`:
+```xml
+<dependency>
+    <groupId>dev.langchain4j</groupId>
+    <artifactId>langchain4j-open-ai</artifactId>
+    <version>0.36.0</version>
+</dependency>
+```
+
+2. Add a new provider in `AiAnalysisService`:
 ```java
-private AnomalyDecision realLlmCall(String systemPrompt, String userPrompt) {
+private AnomalyDecision openAiAnalysis(String systemPrompt, String userPrompt) {
     var model = OpenAiChatModel.builder()
-        .apiKey(System.getenv("AI_API_KEY"))
-        .modelName("gpt-4")
+        .apiKey(System.getenv("OPENAI_API_KEY"))
+        .modelName("gpt-4o-mini")
         .build();
     var response = model.chat(systemPrompt, userPrompt);
     var json = new JSONObject(response);
-    return new AnomalyDecision(
-        json.getString("serviceName"),
-        json.getString("action"),
-        json.getString("reason")
-    );
+    return new AnomalyDecision(...);
 }
 ```
+
+3. Update `application.yml`: `app.ai.provider: openai`
+
+This is useful when you need more capable models (GPT-4, Claude) for complex multi-dimensional analysis across dozens of event types.
 
 ### Hard: Dynamic MBean Discovery
 
@@ -874,10 +937,105 @@ public Map<String, List<JfrEventRecord>> listEvents() {
 
 **Why Spring Boot startup is slow in containers:** Alpine Linux uses the `musl` C library instead of `glibc`, which can slow down class loading. Additionally, Docker container startup includes filesystem initialization, DNS resolution, and network setup that adds overhead versus running directly on the host.
 
-### 7.9 Summary Table
+### 7.9 Ollama Startup Blocks the Whole Stack
+
+**Symptom:** `docker compose up` stalls for minutes. The monitoring container exits or fails health checks repeatedly while Ollama downloads the 4.7 GB llama3 model.
+
+**Root cause:** The healthcheck originally ran `ollama pull llama3` with a 120s timeout. Downloading 4.7 GB over a typical internet connection takes 3–8 minutes. After 120s Docker kills the process, the model download is interrupted, and the model manifest is never written — leaving both the model and the healthcheck in a permanently broken state.
+
+**Fix — three-part solution:**
+
+1. **Sequential startup** — Override the Ollama entrypoint to start the server first, then pull the model in-band:
+```yaml
+ollama:
+  entrypoint: ["/bin/sh", "-c"]
+  command: ["ollama serve & sleep 2 && ollama pull llama3 && wait"]
+```
+
+2. **Background download** — `ollama serve` starts in the background, then `ollama pull` downloads the model. The server is available immediately (for health checks and early requests), and the pull completes asynchronously. On subsequent restarts, the model is cached in the persistent volume, so `ollama pull` is instant.
+
+3. **Non-blocking depends_on** — Monitoring uses `condition: service_started` instead of waiting for the healthcheck:
+```yaml
+depends_on:
+  ollama:
+    condition: service_started
+```
+This lets monitoring start even while Ollama is still pulling the model. The retry logic in `AiAnalysisService` handles the transition from "model not found" to "model ready."
+
+**Model persistence:** The `ollama-data` Docker volume keeps the model across container restarts. Only `docker compose down -v` or explicit volume removal would require re-downloading the 4.7 GB model.
+
+### 7.10 ObjectMapper Not Auto-Configured in Spring Boot 4
+
+**Symptom:** `NoSuchBeanDefinitionException` for `ObjectMapper` even though Jackson is on the classpath.
+
+**Root cause:** Spring Boot 4 (Spring Framework 7) changed the auto-configuration behavior. In earlier versions, `JacksonAutoConfiguration` always registered an `ObjectMapper` bean. In Spring Boot 4, it only does so under specific conditions (when `spring.mvc.converters.preferred-json-mapper` is set or when Jackson is the only JSON library). If the application also has `RestTemplate` without explicit Jackson converters, the `ObjectMapper` may not be created.
+
+**Fix:** Declare the bean explicitly in `AppConfig.java`:
+```java
+@Bean
+public ObjectMapper objectMapper() {
+    return new ObjectMapper();
+}
+```
+
+**Why this is needed:** `AiAnalysisService` receives `ObjectMapper` via constructor injection to parse the Ollama response:
+```java
+var root = mapper.readTree(responseJson.getBody());
+```
+Without the bean, Spring would fail to construct `AiAnalysisService` and the application would not start.
+
+### 7.11 Jackson JsonNode Deserialization with RestTemplate
+
+**Symptom:** Ollama analysis fails with:
+```
+Type definition error: [simple type, class com.fasterxml.jackson.databind.JsonNode]
+```
+
+**Root cause:** RestTemplate with `postForEntity(url, body, JsonNode.class)` tries to deserialize the response directly into a `JsonNode` object. Jackson's `ObjectMapper` can produce `JsonNode` from `readTree()` but the `HttpMessageConverter` used by RestTemplate cannot — it needs a concrete type like `Map` or `String`.
+
+**Fix:** Receive the response as `String` first, then parse with `ObjectMapper.readTree()`:
+```java
+// Before — fails:
+var response = restTemplate.postForEntity(url, body, JsonNode.class);
+var content = response.getBody().get("message").get("content").asText();
+
+// After — works:
+var responseJson = restTemplate.postForEntity(url, body, String.class);
+var root = mapper.readTree(responseJson.getBody());
+var content = root.get("message").get("content").asText();
+```
+
+**Why `readTree()` instead of `readValue()`:** `readTree()` returns a `JsonNode` directly, while `readValue(Class<T>)` tries to deserialize into a specific type. When you don't know the JSON structure in advance (Ollama returns a nested object with `message` → `content`), `readTree()` gives you a traversable tree.
+
+### 7.12 Exponential Backoff Retry for LLM Calls
+
+**Symptom:** When Ollama is still loading the model into memory (first request after startup), the `/api/chat` call fails with "model not found" even though the model is listed in `ollama list`.
+
+**Root cause:** The llama3 model is 4.7 GB. Loading it into memory takes 10–20 seconds on the first request. During this window, the API returns a 404 even though the model exists on disk.
+
+**Fix:** Add exponential backoff retry with 5 attempts:
+```java
+int maxRetries = 5;
+long baseDelay = 2000;
+for (int i = 0; i < maxRetries; i++) {
+    try {
+        return ollamaAnalysis(systemPrompt, userPrompt);
+    } catch (Exception e) {
+        if (i < maxRetries - 1) {
+            long delay = baseDelay * (long) Math.pow(2, i);
+            Thread.sleep(delay);  // 2s, 4s, 8s, 16s
+        }
+    }
+}
+// Fall back to simulated analysis
+```
+
+**Why exponential backoff:** Linear retries (e.g., every 5 seconds) would either give up too early (before the model loads) or waste time on unnecessary delays. Exponential backoff gives the model plenty of time to load (up to 32 seconds total) while keeping the median wait low.
+
+### 7.13 Summary Table
 
 | # | Issue | File(s) | Type |
-|---|---|---|---|
+|---|---|---|---|---|
 | 7.1 | Missing `repackage` goal | `microservice/pom.xml`, `monitoring/pom.xml` | Build |
 | 7.2 | Duplicate MBean registration | `JmxConfig.java` (deleted) | Runtime crash |
 | 7.3 | Wrong `RecordingStream` package | `JfrAgent.java` | Compilation |
@@ -886,6 +1044,10 @@ public Map<String, List<JfrEventRecord>> listEvents() {
 | 7.6 | Hardcoded JMX URL | `JmxActionService.java` | Runtime (Docker only) |
 | 7.7 | No GET endpoint | `JfrEventController.java` | Missing feature |
 | 7.8 | Health check timeout | `Makefile` | Test flakiness |
+| 7.9 | Ollama startup blocks stack | `docker-compose.yml` | Docker orchestration |
+| 7.10 | ObjectMapper not a bean in SB4 | `AppConfig.java` | Runtime (Spring Boot 4) |
+| 7.11 | JsonNode deserialization with RestTemplate | `AiAnalysisService.java` | Runtime |
+| 7.12 | Exponential backoff for LLM retries | `AiAnalysisService.java` | Reliability |
 
 ---
 
@@ -906,10 +1068,10 @@ public Map<String, List<JfrEventRecord>> listEvents() {
 | Event ingestion endpoint | `monitoring/.../JfrEventController.java` | 21 |
 | Ring buffer store | `monitoring/.../JfrEventStore.java` | 43 |
 | Statistical aggregation | `monitoring/.../JfrAggregationService.java` | 38 |
-| AI analysis + prompts | `monitoring/.../AiAnalysisService.java` | 88 |
+| AI analysis + prompts | `monitoring/.../AiAnalysisService.java` | 136 |
 | Scheduled detection | `monitoring/.../AnomalyDetectionService.java` | 49 |
 | Remote JMX execution | `monitoring/.../JmxActionService.java` | 61 |
 | Monitoring entry | `monitoring/.../MonitoringApplication.java` | 14 |
 | Build script | `pom.xml` | 61 |
 | Config (microservice) | `microservice/resources/application.yml` | 12 |
-| Config (monitoring) | `monitoring/resources/application.yml` | 14 |
+| Config (monitoring) | `monitoring/resources/application.yml` | 11 |

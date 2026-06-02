@@ -3,7 +3,8 @@
         scenario-normal scenario-high-gc scenario-agent \
         docker-build docker-up docker-down docker-restart \
         docker-logs docker-logs-monitoring docker-logs-microsrv \
-        docker-ps docker-clean docker-test \
+        docker-logs-ollama docker-ps docker-clean docker-reset \
+        docker-test docker-ollama-status \
         test test-anomaly help
 
 MVN := mvn
@@ -26,33 +27,35 @@ help:
 	@echo '║    make build            — compile all modules              ║'
 	@echo '║    make clean            — remove build artifacts           ║'
 	@echo '║                                                             ║'
-	@echo '║  RUN INDIVIDUAL SERVICES                                    ║'
+	@echo '║  RUN INDIVIDUAL SERVICES (local, no Docker)                 ║'
 	@echo '║    make start-monitoring — monitoring service (port 8081)   ║'
 	@echo '║    make start-microsrv  — microservice (port 8080)          ║'
 	@echo '║                                                             ║'
-	@echo '║  SCENARIOS                                                  ║'
+	@echo '║  SCENARIOS (local, no Docker)                               ║'
 	@echo '║    make scenario-normal  — normal: monitoring + microsrv    ║'
 	@echo '║    make scenario-high-gc — inject memory pressure manually  ║'
 	@echo '║    make scenario-agent   — run with real JFR agent          ║'
 	@echo '║                                                             ║'
-	@echo '║  DOCKER                                                     ║'
+	@echo '║  DOCKER (recommended — includes Ollama LLM)                 ║'
 	@echo '║    make docker-build   — build JARs + Docker images         ║'
 	@echo '║    make docker-up      — start all services via Compose     ║'
-	@echo '║    make docker-down    — stop and remove containers         ║'
-	@echo '║    make docker-restart — restart all containers             ║'
+	@echo '║    make docker-down    — stop containers (preserves data)   ║'
+	@echo '║    make docker-restart — down + up (quick restart)          ║'
+	@echo '║    make docker-reset   — full clean + rebuild + up          ║'
 	@echo '║    make docker-logs    — tail all container logs            ║'
 	@echo '║    make docker-logs-monitoring — tail monitoring logs       ║'
 	@echo '║    make docker-logs-microsrv   — tail microservice logs     ║'
+	@echo '║    make docker-logs-ollama     — tail Ollama pull progress  ║'
+	@echo '║    make docker-ollama-status   — check Ollama models        ║'
 	@echo '║    make docker-ps      — show running containers            ║'
-	@echo '║    make docker-clean   — down + remove images + volumes     ║'
 	@echo '║    make docker-test    — run test suite against containers  ║'
 	@echo '║                                                             ║'
 	@echo '║  VERIFICATION                                                ║'
 	@echo '║    make test           — run full REST client test suite    ║'
 	@echo '║    make test-anomaly   — inject events and check detection  ║'
 	@echo '║                                                             ║'
-	@echo '║  CONTROL                                                    ║'
-	@echo '║    make stop-all        — stop all running services         ║'
+	@echo '║  CONTROL (local only)                                       ║'
+	@echo '║    make stop-all        — stop all local services           ║'
 	@echo '║    make logs-monitoring — show monitoring logs (-f tail)    ║'
 	@echo '║    make logs-microsrv   — show microservice logs (-f tail)  ║'
 	@echo '║    make logs-tail       — tail both services concurrently   ║'
@@ -206,9 +209,11 @@ docker-up:
 	@echo 'Logs:      make docker-logs'
 
 docker-down:
-	docker compose down -v
+	docker compose down
 
 docker-restart: docker-down docker-up
+
+docker-reset: docker-clean docker-build docker-up
 
 docker-logs-monitoring:
 	docker compose logs -f monitoring
@@ -217,52 +222,68 @@ docker-logs-microsrv:
 	docker compose logs -f microservice
 
 docker-clean: docker-down
+	docker compose down -v
 	docker rmi -f jfr-monitoring-monitoring jfr-monitoring-microservice 2>/dev/null || true
+
+docker-logs-ollama:
+	docker compose logs -f ollama
+
+docker-ollama-status:
+	@echo 'Available models:'
+	@docker exec jfr-ollama ollama list 2>/dev/null || echo '  Ollama not running'
+	@echo ''
+	@echo 'Server health:'
+	@docker exec jfr-ollama sh -c 'exec 3<>/dev/tcp/localhost/11434; echo -e "GET /api/version HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; head -1 <&3' 2>/dev/null || echo '  Cannot reach Ollama API'
 
 docker-test:
 	@echo '═══════════════════════════════════════════════════════════════'
 	@echo '  DOCKER TEST: Anomaly Detection Flow'
 	@echo '═══════════════════════════════════════════════════════════════'
-	@echo '--- Step 1: Health checks ---'
-	@for i in 1 2 3 4 5; do \
+	@echo '--- Step 1: Health checks (waiting up to 60s) ---'
+	@for i in 1 2 3 4 5 6 7 8 9 10; do \
 	  code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/actuator/health 2>/dev/null); \
 	  if [ "$$code" = "200" ]; then \
 	    echo '  Monitoring UP'; break; \
 	  fi; \
-	  echo "  Waiting for monitoring (attempt $$i/5)..."; \
-	  $(SLEEP) 2; \
+	  echo "  Waiting for monitoring (attempt $$i/10)..."; \
+	  $(SLEEP) 3; \
 	done
-	@for i in 1 2 3 4 5; do \
+	@for i in 1 2 3 4 5 6 7 8 9 10; do \
 	  code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/actuator/health 2>/dev/null); \
 	  if [ "$$code" = "200" ]; then \
 	    echo '  Microservice UP'; break; \
 	  fi; \
-	  echo "  Waiting for microservice (attempt $$i/5)..."; \
-	  $(SLEEP) 2; \
+	  echo "  Waiting for microservice (attempt $$i/10)..."; \
+	  $(SLEEP) 3; \
 	done
 	@echo ''
-	@echo '--- Step 2: Post normal events ---'
+	@echo '--- Step 2: Ollama model check ---'
+	@docker exec jfr-ollama ollama list 2>/dev/null | grep -q llama3 && \
+	  echo '  Ollama model available: llama3' || \
+	  echo '  Ollama model still pulling — AI will use simulated fallback'
+	@echo ''
+	@echo '--- Step 3: Post normal events ---'
 	@curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8081/api/events \
 	  -H 'Content-Type: application/json' \
 	  -d '{"serviceName":"order-service","events":[{"serviceName":"order-service","eventType":"jdk.CPULoad","timestamp":"2026-01-01T00:00:00Z","value":30.0,"unit":"percent"},{"serviceName":"order-service","eventType":"jdk.GCUsage","timestamp":"2026-01-01T00:00:00Z","value":350.0,"unit":"mb"}]}' \
-	  && echo '  Normal events → 200 OK'
+	  && echo '  Normal events -> 200 OK'
 	@echo ''
-	@echo '--- Step 3: Post high-GC events (trigger anomaly) ---'
+	@echo '--- Step 4: Post high-GC events (trigger anomaly) ---'
 	@for i in 1 2 3; do \
 	  curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8081/api/events \
 	    -H 'Content-Type: application/json' \
 	    -d '{"serviceName":"order-service","events":[{"serviceName":"order-service","eventType":"jdk.GCUsage","timestamp":"2026-01-01T00:00:00Z","value":850.0,"unit":"mb"},{"serviceName":"order-service","eventType":"jdk.CPULoad","timestamp":"2026-01-01T00:00:00Z","value":85.0,"unit":"percent"}]}' \
-	    && echo "  High-GC batch $$i → 200 OK"; \
+	    && echo "  High-GC batch $$i -> 200 OK"; \
 	  $(SLEEP) 1; \
 	done
 	@echo ''
-	@echo '--- Step 4: List stored events ---'
+	@echo '--- Step 5: List stored events ---'
 	@curl -s http://localhost:8081/api/events | python3 -m json.tool 2>/dev/null || \
 	 curl -s http://localhost:8081/api/events
 	@echo ''
-	@echo '--- Step 5: Check anomaly detection log ---'
+	@echo '--- Step 6: Check anomaly detection log ---'
 	@$(SLEEP) 2
-	@docker compose logs --tail=20 monitoring 2>/dev/null | grep -i 'anomaly\|batch\|jmx' || \
+	@docker compose logs --tail=20 monitoring 2>/dev/null | grep -i 'ollama decision\|anomaly\|batch\|jmx' || \
 	 echo '  No anomaly output yet (detection runs every 30s)'
 	@echo ''
 	@echo '  Test complete. Inspect full logs: make docker-logs'
