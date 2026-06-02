@@ -8,6 +8,21 @@
 4.  [Semantics: How It All Fits Together](#4-semantics-how-it-all-fits-together)
 5.  [Walking Through a Detection Cycle](#5-walking-through-a-detection-cycle)
 6.  [Extending the Project](#6-extending-the-project)
+7.  [Fixes & Pitfalls Encountered](#7-fixes--pitfalls-encountered)
+    - 7.1 [Missing repackage goal](#71-missing-repackage-goal)
+    - 7.2 [Duplicate MBean registration](#72-duplicate-mbean-registration)
+    - 7.3 [Wrong RecordingStream package](#73-wrong-recordingstream-package)
+    - 7.4 [Missing --add-modules jdk.jfr](#74-missing---add-modules-jdkjfr)
+    - 7.5 [Plugin version warnings](#75-plugin-version-warnings)
+    - 7.6 [Hardcoded JMX URL](#76-hardcoded-jmx-url)
+    - 7.7 [No GET endpoint](#77-no-get-endpoint)
+    - 7.8 [Docker Health Check Timeout in Tests](#78-docker-health-check-timeout-in-tests)
+    - 7.9 [Ollama Startup Blocks the Whole Stack](#79-ollama-startup-blocks-the-whole-stack)
+    - 7.10 [ObjectMapper Not Auto-Configured in Spring Boot 4](#710-objectmapper-not-auto-configured-in-spring-boot-4)
+    - 7.11 [Jackson JsonNode Deserialization with RestTemplate](#711-jackson-jsonnode-deserialization-with-resttemplate)
+    - 7.12 [Exponential Backoff Retry for LLM Calls](#712-exponential-backoff-retry-for-llm-calls)
+    - 7.13 [Model Name Change: llama3 → llama3.1:8b](#713-model-name-change-llama3---llama318b)
+    - 7.14 [docker-test Abort on Health Check Failure](#714-docker-test-abort-on-health-check-failure)
 
 ---
 
@@ -927,12 +942,31 @@ public Map<String, List<JfrEventRecord>> listEvents() {
 
 **Symptom:** `make docker-test` reported health checks as failed even though the services eventually started.
 
-**Root cause:** The test loop waited 5 attempts × 2 seconds = 10 seconds. Spring Boot applications on `eclipse-temurin:21-jdk-alpine` take 15-25 seconds to fully start (JVM warmup + Spring context initialization + JMX setup).
+**Root cause:** The test loop waited too few attempts. Spring Boot applications on `eclipse-temurin:21-jdk-alpine` take 15-25 seconds to start (JVM warmup + Spring context + JMX setup), and Ollama pulling a model in the background can push this to 60+ seconds due to CPU/IO contention.
 
-**Fix:** Increase the wait budget or implement exponential backoff. The actual fix applied to `Makefile`:
+**Fix — three iterations:**
+
+| Iteration | Wait | Problem |
+|-----------|------|---------|
+| 1st | 5 × 2s = 10s | Not enough — Spring Boot alone takes 15-25s |
+| 2nd | 8 × 3s = 24s | Still flaky during Ollama model pull |
+| 3rd (current) | 20 × 3s = 60s per service + abort on failure | Reliable even under load |
+
+The current implementation aborts immediately with diagnostic instructions when a service isn't reachable:
+
 ```makefile
-# Before: 5 attempts × 2s = 10s total
-# After:  8 attempts × 3s = 24s total (in later revisions)
+@MON_UP=; \
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
+  code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/actuator/health 2>/dev/null); \
+  if [ "$$code" = "200" ]; then echo "  Monitoring UP"; MON_UP=1; break; fi; \
+  sleep 3; \
+done; \
+if [ -z "$$MON_UP" ]; then \
+  echo 'FAILED: monitoring not reachable'; \
+  echo 'Check: docker ps | grep jfr-monitoring'; \
+  echo 'Check: docker logs jfr-monitoring --tail 20'; \
+  exit 1; \
+fi
 ```
 
 **Why Spring Boot startup is slow in containers:** Alpine Linux uses the `musl` C library instead of `glibc`, which can slow down class loading. Additionally, Docker container startup includes filesystem initialization, DNS resolution, and network setup that adds overhead versus running directly on the host.
@@ -1032,10 +1066,60 @@ for (int i = 0; i < maxRetries; i++) {
 
 **Why exponential backoff:** Linear retries (e.g., every 5 seconds) would either give up too early (before the model loads) or waste time on unnecessary delays. Exponential backoff gives the model plenty of time to load (up to 32 seconds total) while keeping the median wait low.
 
-### 7.13 Summary Table
+### 7.13 Model Name Change: llama3 → llama3.1:8b
+
+**Symptom:** After switching from `llama3` to the `llama3.1:8b` model tag, the monitoring service was still trying to use `llama3`. The healthcheck also checked for the wrong model.
+
+**Root cause:** The model string was hardcoded in 7 separate files — Java code, YAML config, Docker Compose, Makefile, README, EDUCATION.md, and api-test.http. Any one of them left unchanged would cause a mismatch.
+
+**Fix:** Use `replaceAll` to update every occurrence in every source file:
+```bash
+# Changed in 7 files: 24 total occurrences
+AiAnalysisService.java      # default @Value
+application.yml             # spring config
+docker-compose.yml          # pull command + healthcheck grep
+Makefile                    # grep check + echo messages
+README.md                   # 6 occurrences
+EDUCATION.md                # 10 occurrences
+api-test.http               # 3 occurrences
+```
+
+**Why the model matters:** Different models have different sizes, inference speeds, and accuracy. `llama3.1:8b` (4.9 GB, 8B parameters) offers better instruction following and JSON formatting compliance than the original `llama3` (4.7 GB). The 200 MB difference comes from additional training data and improved tokenizers.
+
+**Note:** After changing the model name in `docker-compose.yml`, the new model is pulled automatically on next container restart. The old model remains on disk until cleaned up with `ollama rm llama3`.
+
+### 7.14 docker-test Abort on Health Check Failure
+
+**Symptom:** Running `make docker-test` while containers are still starting produces cryptic output:
+```
+Waiting for monitoring (attempt 10/10)...
+Waiting for microservice (attempt 10/10)...
+000make: *** [docker-test] Error 52
+```
+The `000` is curl's empty HTTP status code when it cannot connect — completely unhelpful for debugging.
+
+**Root cause:** The health check loop silently exhausted all retries without indicating failure. The script then continued to POST events against a down service, producing the `000` error with no context about which service failed or why.
+
+**Fix — two changes:**
+
+1. **Abort with diagnostics** — After the loop, check if the service was ever reachable:
+```makefile
+if [ -z "$$MON_UP" ]; then
+  echo 'FAILED: monitoring not reachable on port 8081'
+  echo 'Check: docker ps | grep jfr-monitoring'
+  echo 'Check: docker logs jfr-monitoring --tail 20'
+  exit 1
+fi
+```
+
+2. **Increase timeout** — 20 attempts × 3s = 60s per service (up from 10 × 3s = 30s), accounting for Spring Boot startup under CPU/IO contention from Ollama's model download.
+
+**Why aborting is better than failing silently:** A failed health check means the entire test is invalid — all subsequent steps (POST events, GET events, check logs) will fail. Aborting early with actionable instructions saves the developer from reading through pages of irrelevant error output.
+
+### 7.15 Summary Table
 
 | # | Issue | File(s) | Type |
-|---|---|---|---|---|
+|---|---|---|---|
 | 7.1 | Missing `repackage` goal | `microservice/pom.xml`, `monitoring/pom.xml` | Build |
 | 7.2 | Duplicate MBean registration | `JmxConfig.java` (deleted) | Runtime crash |
 | 7.3 | Wrong `RecordingStream` package | `JfrAgent.java` | Compilation |
@@ -1048,6 +1132,8 @@ for (int i = 0; i < maxRetries; i++) {
 | 7.10 | ObjectMapper not a bean in SB4 | `AppConfig.java` | Runtime (Spring Boot 4) |
 | 7.11 | JsonNode deserialization with RestTemplate | `AiAnalysisService.java` | Runtime |
 | 7.12 | Exponential backoff for LLM retries | `AiAnalysisService.java` | Reliability |
+| 7.13 | Model name change | 7 files (24 occurrences) | Configuration |
+| 7.14 | docker-test abort on failure | `Makefile` | Test reliability |
 
 ---
 
