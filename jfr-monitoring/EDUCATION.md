@@ -103,6 +103,21 @@ Instead of every microservice having its own monitoring dashboard, JFR events fr
 
 The `microservice` module contains `JfrSimulatorService` because real JFR events require a real JVM with specific flags (`-XX:StartFlightRecording`). To make the system **demonstrable and testable** without those prerequisites, the simulator generates realistic event data on a timer. The `jfr-agent` module shows the **production path** using the real JFR Streaming API. Both produce the same `JfrEventRecord` type — they are interchangeable at the event store boundary.
 
+### Design Decision: AI service embedded (not separate)
+
+In the video talk, the AI analysis runs as its **own standalone microservice** with a dedicated REST API:
+
+```
+Monitoring → HTTP POST /analyze → AI Service → AnomalyDecision
+```
+
+This project embeds `AiAnalysisService` directly inside the monitoring module as a `@Service`. The reason is purely **educational simplification** — a separate AI service would require:
+- Another Spring Boot application with its own lifecycle, port, and deployment
+- Serializing the full event summary over HTTP instead of a direct method call
+- Handling network failures, timeouts, and service discovery between monitoring and AI
+
+The embedded approach keeps the feedback loop tight (same JVM, same heap, zero serialization) so you can trace the full **capture → store → aggregate → analyze → act** cycle without crossing process boundaries. Extracting it into a standalone service (section 6 under "Medium: LangChain4j Integration") is the natural next step for production.
+
 ---
 
 ## 3. Syntax Guide
