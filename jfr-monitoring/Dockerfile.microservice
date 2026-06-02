@@ -1,0 +1,18 @@
+FROM eclipse-temurin:21-jdk-alpine
+
+RUN adduser -D -h /app appuser
+COPY microservice/target/microservice-1.0.0.jar /app/app.jar
+USER appuser
+WORKDIR /app
+
+EXPOSE 8080 9010
+
+ENV JAVA_OPTS="\
+  -Dcom.sun.management.jmxremote \
+  -Dcom.sun.management.jmxremote.port=9010 \
+  -Dcom.sun.management.jmxremote.rmi.port=9010 \
+  -Dcom.sun.management.jmxremote.authenticate=false \
+  -Dcom.sun.management.jmxremote.ssl=false \
+  -Djava.rmi.server.hostname=microservice"
+
+ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar /app/app.jar"]

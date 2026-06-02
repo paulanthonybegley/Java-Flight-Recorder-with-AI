@@ -1,0 +1,51 @@
+# ─── Maven ───────────────────────────────────────────────────────────────────
+target/
+*.jar
+*.jar.original
+*.war
+*.zip
+*.tar.gz
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+dependency-reduced-pom.xml
+
+# ─── IDE ─────────────────────────────────────────────────────────────────────
+.project
+.classpath
+.settings/
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+*.sublime-*
+*.swp
+*.swo
+*~
+
+# ─── OS ──────────────────────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# ─── Logs ────────────────────────────────────────────────────────────────────
+*.log
+/tmp/
+
+# ─── Environment ─────────────────────────────────────────────────────────────
+.env
+.env.local
+*.env
+
+# ─── Docker ──────────────────────────────────────────────────────────────────
+.docker/
+
+# ─── Misc ────────────────────────────────────────────────────────────────────
+*.bak
+*.orig
+*.pid

@@ -1,0 +1,12 @@
+spring:
+  application:
+    name: order-service
+  jmx:
+    enabled: true
+    default-domain: com.example.jfr.microservice
+
+server:
+  port: 8080
+
+monitoring:
+  url: http://localhost:8081

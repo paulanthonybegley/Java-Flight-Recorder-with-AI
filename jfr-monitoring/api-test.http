@@ -1,0 +1,166 @@
+### ─────────────────────────────────────────────────────────────────
+###  JFR Intelligent Monitoring — REST Client Test Suite
+###  Use with VS Code REST Client or JetBrains HTTP Client
+###  Prerequisites: monitoring on :8081, microservice on :8080
+### ─────────────────────────────────────────────────────────────────
+
+
+### ─── HEALTH CHECKS ─────────────────────────────────────────────────────────
+
+### 1. Monitoring service health
+GET http://localhost:8081/actuator/health
+Accept: application/json
+
+### 2. Microservice health
+GET http://localhost:8080/actuator/health
+Accept: application/json
+
+
+### ─── NORMAL EVENT FLOW ─────────────────────────────────────────────────────
+
+### 3. Send normal JFR events (CPU ~30%, GC ~350 MB, threads ~20)
+POST http://localhost:8081/api/events
+Content-Type: application/json
+
+{
+  "serviceName": "order-service",
+  "events": [
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.CPULoad",
+      "timestamp": "2026-06-02T10:00:00Z",
+      "value": 28.5,
+      "unit": "percent"
+    },
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.GCUsage",
+      "timestamp": "2026-06-02T10:00:00Z",
+      "value": 348.2,
+      "unit": "mb"
+    },
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.ThreadCount",
+      "timestamp": "2026-06-02T10:00:00Z",
+      "value": 22,
+      "unit": "threads"
+    },
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.ActiveRecording",
+      "timestamp": "2026-06-02T10:00:00Z",
+      "value": 45.1,
+      "unit": "ms"
+    }
+  ]
+}
+
+
+### 4. Send another batch (different service)
+POST http://localhost:8081/api/events
+Content-Type: application/json
+
+{
+  "serviceName": "payment-service",
+  "events": [
+    {
+      "serviceName": "payment-service",
+      "eventType": "jdk.CPULoad",
+      "timestamp": "2026-06-02T10:01:00Z",
+      "value": 15.2,
+      "unit": "percent"
+    },
+    {
+      "serviceName": "payment-service",
+      "eventType": "jdk.GCUsage",
+      "timestamp": "2026-06-02T10:01:00Z",
+      "value": 210.0,
+      "unit": "mb"
+    }
+  ]
+}
+
+
+### ─── ANOMALY TRIGGER ──────────────────────────────────────────────────────
+
+### 5. Send high-GC events to trigger anomaly detection
+###    Expected: AI analysis detects GC > 500 MB → JMX setBatchEnabled(true)
+POST http://localhost:8081/api/events
+Content-Type: application/json
+
+{
+  "serviceName": "order-service",
+  "events": [
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.CPULoad",
+      "timestamp": "2026-06-02T10:05:00Z",
+      "value": 88.3,
+      "unit": "percent"
+    },
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.GCUsage",
+      "timestamp": "2026-06-02T10:05:00Z",
+      "value": 842.7,
+      "unit": "mb"
+    },
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.ThreadCount",
+      "timestamp": "2026-06-02T10:05:00Z",
+      "value": 48,
+      "unit": "threads"
+    }
+  ]
+}
+
+### 6. Inject multiple high-GC batches to build up trend data
+POST http://localhost:8081/api/events
+Content-Type: application/json
+
+{
+  "serviceName": "order-service",
+  "events": [
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.GCUsage",
+      "timestamp": "2026-06-02T10:06:00Z",
+      "value": 915.0,
+      "unit": "mb"
+    },
+    {
+      "serviceName": "order-service",
+      "eventType": "jdk.CPULoad",
+      "timestamp": "2026-06-02T10:06:00Z",
+      "value": 92.1,
+      "unit": "percent"
+    }
+  ]
+}
+
+
+### ─── VERIFY STORED EVENTS ─────────────────────────────────────────────────
+
+### 7. List all stored events (grouped by service)
+GET http://localhost:8081/api/events
+Accept: application/json
+
+
+### ─── JMX VERIFICATION ─────────────────────────────────────────────────────
+
+### 8. Verify the microservice MBean (requires jconsole or manual JMX check)
+###    After anomaly detection runs, BatchEnabled should be "true"
+###    You can verify visually with:
+###      jconsole localhost:9010
+###      → MBeans tab → com.example.jfr.microservice → BatchProcessing
+###      → Attributes → BatchEnabled = true
+
+
+### ─── MICROSERVICE EVENT GENERATION ────────────────────────────────────────
+
+### 9. The microservice auto-generates events every 15s
+###    No manual trigger needed. Check accumulated events:
+GET http://localhost:8081/api/events
+Accept: application/json

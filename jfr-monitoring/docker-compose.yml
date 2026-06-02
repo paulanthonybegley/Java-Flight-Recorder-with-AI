@@ -1,0 +1,34 @@
+services:
+
+  monitoring:
+    build:
+      context: .
+      dockerfile: Dockerfile.monitoring
+    container_name: jfr-monitoring
+    ports:
+      - "8081:8081"
+    environment:
+      - AI_API_KEY=${AI_API_KEY:-dummy-key}
+      - JMX_SERVICE_URL=service:jmx:rmi:///jndi/rmi://microservice:9010/jmxrmi
+    networks:
+      - jfr-net
+
+  microservice:
+    build:
+      context: .
+      dockerfile: Dockerfile.microservice
+    container_name: jfr-microservice
+    ports:
+      - "8080:8080"
+      - "9010:9010"
+    environment:
+      - SPRING_APPLICATION_NAME=order-service
+      - MONITORING_URL=http://monitoring:8081
+    depends_on:
+      - monitoring
+    networks:
+      - jfr-net
+
+networks:
+  jfr-net:
+    driver: bridge
