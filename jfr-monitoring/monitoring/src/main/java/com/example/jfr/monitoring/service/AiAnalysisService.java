@@ -2,26 +2,35 @@ package com.example.jfr.monitoring.service;
 
 import com.example.jfr.common.AnomalyDecision;
 import com.example.jfr.common.AvailableAction;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
 
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 
 @Service
 public class AiAnalysisService {
 
-    private final List<AvailableAction> availableActions;
+    private final String provider;
+    private final String ollamaUrl;
+    private final String model;
+    private final RestTemplate restTemplate;
+    private final ObjectMapper mapper;
 
-    public AiAnalysisService(@Value("${spring.application.name:jfr-monitoring}") String appName) {
-        this.availableActions = List.of(
-            new AvailableAction("order-service", "setBatchEnabled(true)",
-                "Enable batch processing to reduce per-request overhead"),
-            new AvailableAction("order-service", "setBatchSize(int)",
-                "Adjust batch size to control memory vs throughput"),
-            new AvailableAction("order-service", "processNow",
-                "Trigger immediate processing of queued items")
-        );
+    public AiAnalysisService(
+            @Value("${app.ai.provider:simulated}") String provider,
+            @Value("${app.ai.ollama-url:http://localhost:11434}") String ollamaUrl,
+            @Value("${app.ai.model:llama3}") String model,
+            RestTemplate restTemplate,
+            ObjectMapper mapper) {
+        this.provider = provider;
+        this.ollamaUrl = ollamaUrl;
+        this.model = model;
+        this.restTemplate = restTemplate;
+        this.mapper = mapper;
     }
 
     public AnomalyDecision analyze(List<AvailableAction> actions, String aggregatedJfrData) {
@@ -36,7 +45,8 @@ public class AiAnalysisService {
             Analyze JFR metrics and detect anomalies. Track trends over time.
             Available actions you can take:
             %s
-            Respond with a JSON object: {"serviceName": "...", "action": "...", "reason": "..."}
+            Always respond with raw JSON only, no markdown or explanation:
+            {"serviceName": "...", "action": "...", "reason": "..."}
             If everything is normal, return action: "none".
             """.formatted(formatActions(actions));
     }
@@ -59,11 +69,53 @@ public class AiAnalysisService {
     }
 
     private AnomalyDecision callLlm(String systemPrompt, String userPrompt) {
-        var apiKey = System.getenv("AI_API_KEY");
-        if (apiKey == null || apiKey.isBlank() || apiKey.equals("dummy-key")) {
-            return simulatedAnalysis(userPrompt);
+        if ("ollama".equals(provider)) {
+            Exception lastError = null;
+            int maxRetries = 5;
+            long baseDelay = 2000;
+            for (int i = 0; i < maxRetries; i++) {
+                try {
+                    return ollamaAnalysis(systemPrompt, userPrompt);
+                } catch (Exception e) {
+                    lastError = e;
+                    if (i < maxRetries - 1) {
+                        long delay = baseDelay * (long) Math.pow(2, i);
+                        System.out.println("Ollama call failed (attempt " + (i + 1) + "/" + maxRetries
+                            + "), retrying in " + delay + "ms: " + e.getMessage());
+                        try { Thread.sleep(delay); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                    }
+                }
+            }
+            System.out.println("Ollama call failed after " + maxRetries + " attempts, falling back to simulated: " + lastError.getMessage());
         }
-        return realLlmCall(systemPrompt, userPrompt);
+        return simulatedAnalysis(userPrompt);
+    }
+
+    private AnomalyDecision ollamaAnalysis(String systemPrompt, String userPrompt) {
+        var body = Map.of(
+            "model", model,
+            "stream", false,
+            "format", "json",
+            "messages", List.of(
+                Map.of("role", "system", "content", systemPrompt),
+                Map.of("role", "user", "content", userPrompt)
+            )
+        );
+
+        var response = restTemplate.postForEntity(
+            ollamaUrl + "/api/chat", body, JsonNode.class);
+
+        var content = response.getBody()
+            .get("message").get("content").asText();
+
+        try {
+            var decision = mapper.readValue(content, AnomalyDecision.class);
+            System.out.println("Ollama decision: " + decision);
+            return decision;
+        } catch (Exception e) {
+            System.out.println("Failed to parse Ollama response: " + content);
+            throw new RuntimeException("Ollama JSON parse error", e);
+        }
     }
 
     private AnomalyDecision simulatedAnalysis(String userPrompt) {
@@ -79,10 +131,5 @@ public class AiAnalysisService {
             }
         }
         return new AnomalyDecision("all", "none", "All metrics within normal range");
-    }
-
-    private AnomalyDecision realLlmCall(String systemPrompt, String userPrompt) {
-
-        return new AnomalyDecision("all", "none", "AI analysis skipped");
     }
 }

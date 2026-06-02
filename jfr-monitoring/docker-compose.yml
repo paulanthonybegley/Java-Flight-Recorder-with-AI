@@ -1,5 +1,21 @@
 services:
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: jfr-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    networks:
+      - jfr-net
+    healthcheck:
+      test: ["CMD", "ollama", "pull", "llama3"]
+      interval: 30s
+      timeout: 120s
+      retries: 3
+      start_period: 60s
+
   monitoring:
     build:
       context: .
@@ -8,8 +24,12 @@ services:
     ports:
       - "8081:8081"
     environment:
-      - AI_API_KEY=${AI_API_KEY:-dummy-key}
+      - AI_PROVIDER=ollama
+      - OLLAMA_URL=http://ollama:11434
       - JMX_SERVICE_URL=service:jmx:rmi:///jndi/rmi://microservice:9010/jmxrmi
+    depends_on:
+      ollama:
+        condition: service_started
     networks:
       - jfr-net
 
@@ -28,6 +48,9 @@ services:
       - monitoring
     networks:
       - jfr-net
+
+volumes:
+  ollama-data:
 
 networks:
   jfr-net:
