@@ -239,23 +239,36 @@ docker-test:
 	@echo '═══════════════════════════════════════════════════════════════'
 	@echo '  DOCKER TEST: Anomaly Detection Flow'
 	@echo '═══════════════════════════════════════════════════════════════'
-	@echo '--- Step 1: Health checks (waiting up to 60s) ---'
-	@for i in 1 2 3 4 5 6 7 8 9 10; do \
+	@echo '--- Step 1: Health checks (waiting up to 120s) ---'
+	@MON_UP=; \
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
 	  code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/actuator/health 2>/dev/null); \
 	  if [ "$$code" = "200" ]; then \
-	    echo '  Monitoring UP'; break; \
+	    echo "  Monitoring UP (attempt $$i/20)"; MON_UP=1; break; \
 	  fi; \
-	  echo "  Waiting for monitoring (attempt $$i/10)..."; \
+	  echo "  Waiting for monitoring (attempt $$i/20)..."; \
 	  $(SLEEP) 3; \
-	done
-	@for i in 1 2 3 4 5 6 7 8 9 10; do \
+	done; \
+	if [ -z "$$MON_UP" ]; then \
+	  echo '  FAILED: monitoring not reachable on port 8081'; \
+	  echo '  Check: docker ps | grep jfr-monitoring'; \
+	  echo '  Check: docker logs jfr-monitoring --tail 20'; \
+	  exit 1; \
+	fi
+	@MIC_UP=; \
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
 	  code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/actuator/health 2>/dev/null); \
 	  if [ "$$code" = "200" ]; then \
-	    echo '  Microservice UP'; break; \
+	    echo "  Microservice UP (attempt $$i/20)"; MIC_UP=1; break; \
 	  fi; \
-	  echo "  Waiting for microservice (attempt $$i/10)..."; \
+	  echo "  Waiting for microservice (attempt $$i/20)..."; \
 	  $(SLEEP) 3; \
-	done
+	done; \
+	if [ -z "$$MIC_UP" ]; then \
+	  echo '  FAILED: microservice not reachable on port 8080'; \
+	  echo '  Check: docker ps | grep jfr-microservice'; \
+	  exit 1; \
+	fi
 	@echo ''
 	@echo '--- Step 2: Ollama model check ---'
 	@docker exec jfr-ollama ollama list 2>/dev/null | grep -q llama3.1:8b && \
