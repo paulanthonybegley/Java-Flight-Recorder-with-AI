@@ -148,9 +148,62 @@ GET http://localhost:8081/api/events
 Accept: application/json
 
 
+### ─── OLLAMA LLM ────────────────────────────────────────────────────────────
+
+### 8. Check Ollama is reachable (from monitoring container perspective)
+###    If this fails, the monitoring service uses simulated fallback
+GET http://localhost:11434/api/version
+Accept: application/json
+
+### 9. Check available models (should include llama3 after first pull)
+GET http://localhost:11434/api/tags
+Accept: application/json
+
+### 10. Direct Ollama chat test — verify the LLM can analyze JFR data
+###     Expected: JSON response with {"serviceName": "...", "action": "...", "reason": "..."}
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3",
+  "stream": false,
+  "format": "json",
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a JFR Performance Analyst. Always respond with raw JSON only: {\"serviceName\":\"...\",\"action\":\"...\",\"reason\":\"...\"}. If all metrics are normal, set action to \"none\"."
+    },
+    {
+      "role": "user",
+      "content": "JFR Metrics Summary:\n- jdk.GCUsage: count=5, avg=812.3, min=450.0, max=950.0, unit=mb\n- jdk.CPULoad: count=5, avg=67.2, min=22.0, max=91.0, unit=percent"
+    }
+  ]
+}
+
+### 11. Direct Ollama chat — normal metrics (should return action="none")
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3",
+  "stream": false,
+  "format": "json",
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a JFR Performance Analyst. Always respond with raw JSON only: {\"serviceName\":\"...\",\"action\":\"...\",\"reason\":\"...\"}. If all metrics are normal, set action to \"none\"."
+    },
+    {
+      "role": "user",
+      "content": "JFR Metrics Summary:\n- jdk.GCUsage: count=5, avg=210.5, min=180.0, max=280.0, unit=mb\n- jdk.CPULoad: count=5, avg=23.1, min=15.0, max=35.0, unit=percent"
+    }
+  ]
+}
+
+
 ### ─── JMX VERIFICATION ─────────────────────────────────────────────────────
 
-### 8. Verify the microservice MBean (requires jconsole or manual JMX check)
+### 12. Verify the microservice MBean (requires jconsole or manual JMX check)
 ###    After anomaly detection runs, BatchEnabled should be "true"
 ###    You can verify visually with:
 ###      jconsole localhost:9010
@@ -160,7 +213,7 @@ Accept: application/json
 
 ### ─── MICROSERVICE EVENT GENERATION ────────────────────────────────────────
 
-### 9. The microservice auto-generates events every 15s
+### 13. The microservice auto-generates events every 15s
 ###    No manual trigger needed. Check accumulated events:
 GET http://localhost:8081/api/events
 Accept: application/json
