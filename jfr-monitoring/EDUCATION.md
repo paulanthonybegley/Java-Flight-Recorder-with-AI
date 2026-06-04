@@ -1116,7 +1116,72 @@ fi
 
 **Why aborting is better than failing silently:** A failed health check means the entire test is invalid — all subsequent steps (POST events, GET events, check logs) will fail. Aborting early with actionable instructions saves the developer from reading through pages of irrelevant error output.
 
-### 7.15 Summary Table
+### 7.15 Investigation: Expected Log Messages Not Found (`grep` returns empty)
+
+**Symptom:** Running `docker logs jfr-monitoring --tail 500 | grep -E 'Ollama decision|Anomaly'` returns no output even though the system should be producing those messages.
+
+**Possible causes and investigation steps (in order):**
+
+#### Step 1 — Is the container running?
+
+```bash
+docker ps | grep jfr-monitoring
+```
+
+If missing, the container crashed or wasn't started. Check `docker-compose logs monitoring` for startup errors.
+
+#### Step 2 — Check the full raw logs first (no grep)
+
+```bash
+docker logs jfr-monitoring --tail 50
+```
+
+Look for any application output at all. If the logs are empty or only show Spring Boot startup, the container may have just started and the anomaly cycle (runs every 30s) hasn't fired yet. Wait 15-30s and retry.
+
+#### Step 3 — Confirm the provider setting
+
+The `application.yml` uses `${AI_PROVIDER:simulated}`, which defaults to `simulated` when the environment variable is missing. In simulated mode:
+- No "Ollama decision" is printed (that path is never reached)
+- No "Anomaly detected" is printed (simulated analysis returns `action="none"` for normal metrics)
+
+Check the env var was passed correctly:
+
+```bash
+docker inspect jfr-monitoring --format '{{json .Config.Env}}' | jq .
+```
+
+Expected: `"AI_PROVIDER=ollama"` and `"OLLAMA_URL=http://ollama:11434"`.
+
+#### Step 4 — Check if the provider resolved correctly
+
+Look for signs of Ollama activity in the logs:
+
+```bash
+docker logs jfr-monitoring 2>&1 | grep -i 'ollama'
+```
+
+If you see `Ollama call failed (attempt X/5)`, the provider *is* set to Ollama but the model isn't responding. Check the Ollama container:
+
+```bash
+docker logs jfr-ollama --tail 20
+docker exec jfr-ollama ollama list
+```
+
+#### Step 5 — Stale container from old build
+
+If you rebuilt the code (e.g. changed `AiAnalysisService.java`) but didn't rebuild the Docker image, the container still runs the old code. Fix:
+
+```bash
+make docker-down
+make docker-build
+make docker-up
+```
+
+**Root cause:** Docker Compose does not automatically rebuild images when source code changes. `docker-build` must be run explicitly after any Java or configuration change.
+
+**Why the grep returned empty on a stale container:** The old code may have had a different log message format, a different provider setting, or a bug that prevented the anomaly cycle from running. The investigation steps above (`docker ps`, `docker logs --tail 50`, `docker inspect env`) quickly distinguish "container not running" from "wrong provider" from "stale image" without guessing.
+
+### 7.16 Summary Table
 
 | # | Issue | File(s) | Type |
 |---|---|---|---|
@@ -1134,6 +1199,7 @@ fi
 | 7.12 | Exponential backoff for LLM retries | `AiAnalysisService.java` | Reliability |
 | 7.13 | Model name change | 7 files (24 occurrences) | Configuration |
 | 7.14 | docker-test abort on failure | `Makefile` | Test reliability |
+| 7.15 | Expected log messages not found with grep | `docker-compose.yml`, `application.yml` | Investigation methodology |
 
 ---
 
